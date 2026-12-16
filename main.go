@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -55,6 +57,33 @@ type counters struct {
 	at     time.Time
 }
 
+// isPhysicalInterface reports whether name is backed by real hardware. Virtual
+// interfaces (lo, docker0, veth*, br-*, tun*, ...) live under
+// /sys/devices/virtual; counting them would double-count traffic that is also
+// seen on the physical NIC. If sysfs cannot be read, only loopback is skipped.
+func isPhysicalInterface(name string) bool {
+	path, err := filepath.EvalSymlinks("/sys/class/net/" + name)
+	if err != nil {
+		return name != "lo"
+	}
+	return !strings.HasPrefix(path, "/sys/devices/virtual/")
+}
+
+// physicalCounters sums the byte counters of physical interfaces only.
+func physicalCounters(stats []net.IOCountersStat, isPhysical func(string) bool, at time.Time) (counters, bool) {
+	c := counters{at: at}
+	found := false
+	for _, s := range stats {
+		if !isPhysical(s.Name) {
+			continue
+		}
+		found = true
+		c.rx += s.BytesRecv
+		c.tx += s.BytesSent
+	}
+	return c, found
+}
+
 func networkRates(previous, current counters) rates {
 	seconds := current.at.Sub(previous.at).Seconds()
 	if previous.at.IsZero() || seconds <= 0 || current.rx < previous.rx || current.tx < previous.tx {
@@ -76,7 +105,7 @@ func collect(ctx context.Context, path string, previous counters, disksCache *di
 	if err != nil {
 		return m, previous, fmt.Errorf("disk: %w", err)
 	}
-	n, err := net.IOCountersWithContext(ctx, false)
+	n, err := net.IOCountersWithContext(ctx, true)
 	if err != nil || len(n) == 0 {
 		return m, previous, fmt.Errorf("network: %v", err)
 	}
@@ -89,7 +118,10 @@ func collect(ctx context.Context, path string, previous counters, disksCache *di
 		return m, previous, fmt.Errorf("uptime: %w", err)
 	}
 	now := time.Now().UTC()
-	current := counters{n[0].BytesRecv, n[0].BytesSent, now}
+	current, ok := physicalCounters(n, isPhysicalInterface, now)
+	if !ok {
+		return m, previous, errors.New("network: no physical interface found")
+	}
 	m = metrics{Version: 1, Timestamp: now, CPU: percent[0], Memory: capacity{vm.Used, vm.Total}, Disk: d, Disks: disks, Network: networkRates(previous, current), Load: l.Load1, Uptime: u}
 	return m, current, nil
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/shirou/gopsutil/v4/net"
 )
 
 func TestNetworkRates(t *testing.T) {
@@ -26,6 +27,31 @@ func TestNetworkRates(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPhysicalCountersSkipsVirtualInterfaces(t *testing.T) {
+	at := time.Unix(100, 0)
+	stats := []net.IOCountersStat{
+		{Name: "lo", BytesRecv: 1000, BytesSent: 1000},
+		{Name: "wlp2s0", BytesRecv: 10, BytesSent: 20},
+		{Name: "docker0", BytesRecv: 100, BytesSent: 200},
+		{Name: "veth1", BytesRecv: 100, BytesSent: 200},
+		{Name: "enp3s0", BytesRecv: 1, BytesSent: 2},
+	}
+	physical := func(name string) bool { return name == "wlp2s0" || name == "enp3s0" }
+	got, ok := physicalCounters(stats, physical, at)
+	if !ok || got != (counters{rx: 11, tx: 22, at: at}) {
+		t.Fatalf("got %+v ok=%v, want rx=11 tx=22", got, ok)
+	}
+	if _, ok := physicalCounters(stats, func(string) bool { return false }, at); ok {
+		t.Fatal("expected ok=false when no physical interface exists")
+	}
+}
+
+func TestIsPhysicalInterfaceFallbackSkipsLoopback(t *testing.T) {
+	if isPhysicalInterface("lo") {
+		t.Fatal("lo must not be physical")
 	}
 }
 
