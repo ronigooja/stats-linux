@@ -69,14 +69,19 @@ type fakePublisher struct {
 	token        mqtt.Token
 	topics       []string
 	payloads     [][]byte
+	qos          []byte
 	disconnected bool
 }
 
 func (p *fakePublisher) IsConnectionOpen() bool { return p.open }
 func (p *fakePublisher) Publish(topic string, qos byte, retained bool, value interface{}) mqtt.Token {
-	if qos != 1 || !retained {
-		panic("expected retained QoS 1")
+	if !retained {
+		panic("expected retained publish")
 	}
+	if qos != 1 && topic != "metrics" {
+		panic("expected QoS 1 for non-metrics topics")
+	}
+	p.qos = append(p.qos, qos)
 	p.topics = append(p.topics, topic)
 	p.payloads = append(p.payloads, value.([]byte))
 	return p.token
@@ -104,6 +109,26 @@ func TestAnnounceStopsOnUnresolvedOrFailedPublish(t *testing.T) {
 		if len(p.topics) != 1 || p.topics[0] != "base/info" {
 			t.Fatalf("added publishes after failed delivery: %v", p.topics)
 		}
+	}
+}
+
+func TestPublishMetricsUsesQoS0AndNeverFails(t *testing.T) {
+	for _, token := range []fakeToken{{complete: true}, {complete: false}, {complete: true, err: errors.New("write failed")}} {
+		p := &fakePublisher{open: true, token: token}
+		publishMetrics(p, "metrics", metrics{})
+		if len(p.qos) != 1 || p.qos[0] != 0 {
+			t.Fatalf("expected one QoS 0 publish, got %v", p.qos)
+		}
+	}
+}
+
+func TestAnnounceUsesQoS1(t *testing.T) {
+	p := &fakePublisher{open: true, token: fakeToken{complete: true}}
+	if err := announce(p, "base/", "host", "linux"); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.qos) != 2 || p.qos[0] != 1 || p.qos[1] != 1 {
+		t.Fatalf("expected QoS 1 for info and status, got %v", p.qos)
 	}
 }
 

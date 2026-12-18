@@ -135,6 +135,10 @@ type publisher interface {
 var errOffline = errors.New("MQTT connection is not open")
 
 func publish(client publisher, topic string, value any) error {
+	return publishQoS(client, topic, 1, value)
+}
+
+func publishQoS(client publisher, topic string, qos byte, value any) error {
 	if !client.IsConnectionOpen() {
 		return errOffline
 	}
@@ -142,15 +146,25 @@ func publish(client publisher, topic string, value any) error {
 	if err != nil {
 		return err
 	}
-	t := client.Publish(topic, 1, true, b)
+	t := client.Publish(topic, qos, true, b)
 	if !t.WaitTimeout(10 * time.Second) {
 		return errors.New("publish timed out")
 	}
 	return t.Error()
 }
 
-// Only the run loop publishes. A failed/timed-out Publish may still be stored by
-// Paho, so callers must exit instead of creating more unresolved QoS 1 packets.
+// publishMetrics sends a retained QoS 0 sample. Paho neither stores nor replays
+// QoS 0 publishes, so a lost sample is dropped (the next one supersedes it) and
+// a failure never leaves a stale sample that could overwrite newer data later.
+func publishMetrics(client publisher, topic string, value any) {
+	if err := publishQoS(client, topic, 0, value); err != nil {
+		log.Printf("publish metrics (sample dropped): %v", err)
+	}
+}
+
+// Only the run loop publishes QoS 1. A failed/timed-out QoS 1 Publish may still
+// be stored by Paho, so callers must exit instead of creating more unresolved
+// QoS 1 packets.
 func shutdown(client publisher, base string) error {
 	if err := publish(client, base+"status", map[string]bool{"online": false}); err != nil {
 		// Do not send MQTT DISCONNECT: process exit closes the socket and leaves
@@ -344,9 +358,7 @@ func run(c config) error {
 			m.PublicIPv4 = publicIPv4.value()
 			m.PublicIPv6 = publicIPv6.value()
 			if client.IsConnectionOpen() {
-				if err := publish(client, base+"metrics", m); err != nil {
-					return fmt.Errorf("publish metrics: %w", err)
-				}
+				publishMetrics(client, base+"metrics", m)
 			}
 		}
 		select {
